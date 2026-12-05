@@ -4,7 +4,7 @@ const URL_RE = /^https?:\/\/(www\.|vt\.|vm\.|m\.)?tiktok\.com\//i;
 const ALLOWED_SUFFIX = [
   ".tiktokcdn.com", ".tiktokcdn-us.com", ".tiktokcdn-eu.com", ".tiktokcdn-in.com",
   ".tiktokv.com", ".tiktokv.us", ".tiktok.com",
-  ".muscdn.com", ".ibyteimg.com", ".ibytedtos.com", ".byteoversea.com",
+  ".muscdn.com", ".ibyteimg.com", ".ibytedtos.com", ".byteoversea.com", ".tikwm.com",
 ];
 
 function pick(obj, path) {
@@ -16,14 +16,22 @@ function cookieHeaderFrom(r) {
   if (!raw.length) { const one = r.headers.get("set-cookie"); if (one) raw = [one]; }
   return raw.map((c) => c.split(";")[0]).join("; ");
 }
+function mergeCookies(a, b) {
+  const m = new Map();
+  [a, b].forEach((str) => String(str || "").split(";").forEach((p) => {
+    const i = p.indexOf("=");
+    if (i > 0) m.set(p.slice(0, i).trim(), p.slice(i + 1).trim());
+  }));
+  return Array.from(m, ([k, v]) => k + "=" + v).join("; ");
+}
 function okHost(u) {
   try {
     const h = new URL(u).hostname.toLowerCase();
     return ALLOWED_SUFFIX.some((suf) => h === suf.slice(1) || h.endsWith(suf));
   } catch (e) { return false; }
 }
-function fileHeaders(cookie, range) {
-  const h = { "User-Agent": UA, Accept: "*/*", "Accept-Language": "en-US,en;q=0.9", "Accept-Encoding": "identity", Referer: "https://www.tiktok.com/" };
+function fileHeaders(cookie, range, referer) {
+  const h = { "User-Agent": UA, Accept: "*/*", "Accept-Language": "en-US,en;q=0.9", "Accept-Encoding": "identity", Referer: referer || "https://www.tiktok.com/" };
   if (cookie) h.Cookie = cookie;
   if (range) h.Range = range;
   return h;
@@ -35,6 +43,8 @@ async function getInfo(url) {
   const cookie = cookieHeaderFrom(warm);
   const r = await fetch(url, { headers: { "User-Agent": UA, "Accept-Language": "en-US,en;q=0.9", Cookie: cookie }, redirect: "follow" });
   const html = await r.text();
+  const pageCookie = cookieHeaderFrom(r);
+  const allCookie = mergeCookies(cookie, pageCookie);
   const base = { status: r.status, finalUrl: r.url, warmStatus: warm.status, cookieCount: cookie ? cookie.split(";").length : 0, htmlLength: html.length };
 
   if (!r.ok) return { ok: false, code: 502, error: "TikTok tidak bisa diakses (HTTP " + r.status + ").", debug: Object.assign({ stage: "fetch_video_page" }, base) };
@@ -61,7 +71,8 @@ async function getInfo(url) {
   const music = item.music || {};
   return {
     ok: true,
-    cookie,
+    cookie: allCookie,
+    referer: r.url || url,
     info: {
       title: String(item.desc || "").slice(0, 200),
       author: pick(item, "author.nickname") || pick(item, "author.uniqueId") || "",
@@ -73,4 +84,44 @@ async function getInfo(url) {
   };
 }
 
-module.exports = { getInfo, okHost, fileHeaders, URL_RE };
+
+// Sumber utama: layanan pihak ketiga tikwm.com (IP server Vercel diblokir CDN TikTok kalau diunduh langsung).
+const TIKWM_BASE = "https://www.tikwm.com";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const absTikwm = (u) => (!u ? "" : /^https?:\/\//i.test(u) ? u : TIKWM_BASE + (u[0] === "/" ? "" : "/") + u);
+
+async function tikwm(url) {
+  for (let i = 0; i < 2; i++) {
+    let j;
+    try {
+      const r = await fetch(TIKWM_BASE + "/api/", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8", "User-Agent": UA, Accept: "application/json" },
+        body: "url=" + encodeURIComponent(url) + "&hd=0",
+      });
+      j = await r.json();
+    } catch (e) { return { ok: false, error: "tikwm_exception: " + String((e && e.message) || e) }; }
+    const d = j && j.code === 0 && j.data;
+    if (d && d.play) {
+      const mi = d.music_info || {};
+      return {
+        ok: true,
+        info: {
+          title: String(d.title || "").slice(0, 200),
+          author: pick(d, "author.nickname") || pick(d, "author.unique_id") || "",
+          cover: absTikwm(d.cover),
+          video: absTikwm(d.play),
+          audio: absTikwm(typeof d.music === "string" ? d.music : mi.play),
+          audioTitle: String(mi.title || "").slice(0, 120),
+        },
+      };
+    }
+    const msg = String((j && j.msg) || "");
+    if (i === 0 && /limit|second/i.test(msg)) { await sleep(1300); continue; }
+    return { ok: false, error: "tikwm: " + (msg || "respons kosong") };
+  }
+  return { ok: false, error: "tikwm: gagal" };
+}
+
+module.exports = { getInfo, tikwm, okHost, fileHeaders, URL_RE, UA };
+  
