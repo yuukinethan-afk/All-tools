@@ -1,5 +1,4 @@
 const { Readable } = require("stream");
-const T = require("./_tiktok");
 
 function safeName(n, fallback) {
   n = String(n || "").trim().replace(/[\\/:*?"<>|\u0000-\u001f]/g, "").slice(0, 80);
@@ -9,6 +8,8 @@ function safeName(n, fallback) {
 // Ambil info halaman DAN unduh file dalam satu eksekusi, supaya IP dan cookie sama.
 module.exports = async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
+  let T;
+  try { T = require("./_ttlib"); } catch (e) { return res.status(500).json({ error: "Modul server belum lengkap (_ttlib.js)." }); }
   if (req.method !== "GET") return res.status(405).end();
 
   const q = req.query || {};
