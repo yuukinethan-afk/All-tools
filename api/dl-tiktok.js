@@ -1,7 +1,8 @@
-const T = require("./_tiktok");
 
 module.exports = async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
+  let T;
+  try { T = require("./_ttlib"); } catch (e) { return res.status(500).json({ error: "Modul server belum lengkap (_ttlib.js)." }); }
   const _json = res.json.bind(res);
   res.json = (o) => {
     if (o && o.debug && process.env.TT_DEBUG !== "1") { o = Object.assign({}, o); delete o.debug; }
