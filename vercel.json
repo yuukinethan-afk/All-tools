@@ -1,5 +1,7 @@
 {
+  "regions": ["sin1"],
   "rewrites": [
     { "source": "/api/dl-tiktok", "destination": "/api/dl-tiktok-file" }
   ]
 }
+
