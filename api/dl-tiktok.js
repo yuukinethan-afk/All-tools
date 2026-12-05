@@ -13,6 +13,14 @@ function cookieHeaderFrom(r) {
 
 module.exports = async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
+
+  // Info debug hanya dikirim ke browser kalau env TT_DEBUG=1 di Vercel.
+  const _json = res.json.bind(res);
+  res.json = (o) => {
+    if (o && o.debug && process.env.TT_DEBUG !== "1") { o = Object.assign({}, o); delete o.debug; }
+    return _json(o);
+  };
+
   if (req.method !== "POST") return res.status(405).end();
   if (!/application\/json/i.test(req.headers["content-type"] || ""))
     return res.status(415).json({ error: "Content-Type harus JSON." });
