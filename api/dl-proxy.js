@@ -21,6 +21,20 @@ function safeName(n, fallback) {
   return n || fallback;
 }
 
+// Header meniru pemutar video di browser: tanpa Origin, dengan Range.
+function mkHeaders(cookie, range) {
+  const h = {
+    "User-Agent": UA,
+    Accept: "*/*",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Accept-Encoding": "identity",
+    Referer: "https://www.tiktok.com/",
+  };
+  if (cookie) h.Cookie = cookie;
+  if (range) h.Range = range;
+  return h;
+}
+
 module.exports = async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "GET") return res.status(405).end();
@@ -32,21 +46,31 @@ module.exports = async (req, res) => {
   const ct = String((req.query && req.query.ct) || "").trim();
   const isAudio = /audio|mp3/i.test(ct);
   const name = safeName(req.query && req.query.name, isAudio ? "audio.mp3" : "video.mp4");
-  // Cookie dari sesi dl-tiktok.js (kalau ada) — link CDN TikTok sering menolak
-  // request tanpa cookie/Referer/Origin yang sama persis dengan saat link itu diambil.
   const vc = String((req.query && req.query.vc) || "").slice(0, 2000);
 
-  const reqHeaders = { "User-Agent": UA, Referer: "https://www.tiktok.com/", Origin: "https://www.tiktok.com" };
-  if (vc) reqHeaders.Cookie = vc;
+  // Urutan percobaan: CDN TikTok sering menolak tanpa Range, atau menolak cookie basi.
+  const attempts = [];
+  if (vc) attempts.push({ c: vc, r: "bytes=0-" });
+  attempts.push({ c: "", r: "bytes=0-" });
+  if (vc) attempts.push({ c: vc, r: "" });
+  attempts.push({ c: "", r: "" });
 
   try {
-    let up = await fetch(src, { headers: reqHeaders });
-    if (up.status === 403 && vc) {
-      // Coba sekali lagi tanpa cookie, siapa tahu cookie basi justru yang bikin ditolak.
-      up = await fetch(src, { headers: { "User-Agent": UA, Referer: "https://www.tiktok.com/", Origin: "https://www.tiktok.com" } });
+    let up = null;
+    const tried = [];
+    for (const a of attempts) {
+      up = await fetch(src, { headers: mkHeaders(a.c, a.r), redirect: "follow" });
+      tried.push({ cookie: !!a.c, range: !!a.r, status: up.status });
+      if (up.ok && up.body) break;
+      try { await up.arrayBuffer(); } catch (e) {}
     }
-    if (!up.ok || !up.body) return res.status(502).json({ error: "Gagal mengambil file dari sumbernya (HTTP " + up.status + ")." });
+    if (!up || !up.ok || !up.body) {
+      const out = { error: "Gagal mengambil file dari sumbernya (HTTP " + (up ? up.status : 0) + ")." };
+      if (process.env.TT_DEBUG === "1") out.debug = { tried };
+      return res.status(502).json(out);
+    }
 
+    // 206 dari upstream dikirim ulang sebagai 200 penuh (Range: bytes=0- = seluruh file).
     res.status(200);
     res.setHeader("Content-Type", ct || up.headers.get("content-type") || "application/octet-stream");
     res.setHeader("Content-Disposition", 'attachment; filename="' + name.replace(/"/g, "") + '"');
@@ -64,3 +88,4 @@ module.exports = async (req, res) => {
     if (!res.headersSent) res.status(500).json({ error: "Gagal menyalurkan file." });
   }
 };
+      
