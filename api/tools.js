@@ -10,15 +10,38 @@ function cleanBg(b) {
 const str = (v, n) => String(v == null ? "" : v).trim().slice(0, n);
 const slug = (v, n) => str(v, n).toLowerCase().replace(/[^a-z0-9-]/g, "");
 
+// Cek apakah request datang dari VIP aktif (cookie nx_vip valid + key masih aktif)
+async function isVipReq(req) {
+  const id = L.vipIdFromReq(req);
+  if (!id || !L.hasStore()) return false;
+  try {
+    const raw = await L.redis(["GET", L.VIP_KEY]);
+    const keys = raw ? JSON.parse(raw) : [];
+    return keys.some((x) => x.id === id && x.active);
+  } catch (e) { return false; }
+}
+
 module.exports = async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   if (req.method === "GET") {
+    res.setHeader("Vary", "Cookie");
     if (!L.hasStore()) return res.status(200).json({ tools: [], over: {} });
     try {
       const raw = await L.redis(["GET", L.KEY]);
       const d = raw ? JSON.parse(raw) : [];
-      if (Array.isArray(d)) return res.status(200).json({ tools: d, over: {} });
-      return res.status(200).json({ tools: d.tools || [], over: d.over || {} });
+      const tools = Array.isArray(d) ? d : d.tools || [];
+      const over = Array.isArray(d) ? {} : d.over || {};
+
+      // Owner / VIP aktif: data lengkap. Selain itu: URL tool VIP dikosongkan.
+      const canSee = L.isAuthed(req) || (await isVipReq(req));
+      const safe = canSee
+        ? tools
+        : tools.map((t) =>
+            t.vip === true || (over[t.id] && over[t.id].vip === true)
+              ? Object.assign({}, t, { u: "" })
+              : t
+          );
+      return res.status(200).json({ tools: safe, over });
     } catch (e) { return res.status(200).json({ tools: [], over: {} }); }
   }
   if (req.method !== "POST") return res.status(405).end();
